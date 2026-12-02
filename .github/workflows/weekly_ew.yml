@@ -9,13 +9,46 @@ on:
     # will fall back to Sunday and the report will be a week stale.
     # Sun 20:09 UTC = Mon 04:09 SGT (buffered so queue delay still lands in the morning)
     - cron: '09 20 * * 0'
-    # 1st at 00:51 UTC = 08:51 SGT. Must stay on the 1st, so this one cannot be
-    # buffered the same way; off-the-hour minute only.
-    - cron: '51 00 1 * *'
+    # The full-month report on the 1st is its own workflow now: monthly_ew.yml.
   workflow_dispatch:
+    inputs:
+      force:
+        description: 'Post even if this period has already been reported'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+# A second start for the same report waits for the first, then its guard sees the
+# first one's success and skips.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 jobs:
+  guard:
+    # Skips the run if this period's report already posted (see .github/scripts/already_posted.py).
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - id: check
+        name: Skip if this period already posted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PERIOD: week
+          TZ_OFFSET_HOURS: '8'
+          FORCE: ${{ inputs.force }}
+        run: python3 .github/scripts/already_posted.py
+
   run-weekly-clustering:
+    needs: guard
+    if: needs.guard.outputs.skip != 'true'
     strategy:
       matrix:
         region: ["SG"]

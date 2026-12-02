@@ -1,0 +1,93 @@
+# Full previous month of the expanding-window rider clustering, posted on the 1st.
+name: Rider Clustering Month-End Expanding Window
+
+on:
+  schedule:
+    # Backup start: 1st at 00:51 UTC = 08:51 SGT. The on-time start comes from the
+    # external dispatcher (see the perf-automation repo, dispatcher/README.md).
+    # A late start is safe: the job always reports the month before the SGT date
+    # it runs on, and the guard skips it if that month already posted.
+    - cron: '51 00 1 * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Post even if this period has already been reported'
+        type: boolean
+        default: false
+      month:
+        description: 'Month to report (YYYY-MM). Leave blank for the previous month.'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  actions: read
+
+# A second start for the same report waits for the first, then its guard sees the
+# first one's success and skips.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    # Skips the run if this period's report already posted (see .github/scripts/already_posted.py).
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+      - id: check
+        name: Skip if this period already posted
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PERIOD: month
+          TZ_OFFSET_HOURS: '8'
+          FORCE: ${{ inputs.force }}
+          EXPLICIT_PERIOD: ${{ inputs.month }}
+        run: python3 .github/scripts/already_posted.py
+
+  run-month-end-clustering:
+    needs: guard
+    if: needs.guard.outputs.skip != 'true'
+    strategy:
+      matrix:
+        region: ["SG"]
+        include:
+          - region: "SG"
+            query_id: 4769  
+            report_id: 5045
+        #   - region: "KH"
+        #     query_id: 
+        #     report_id: 
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Create .env file
+        run: |
+          echo "REDASH_BASE_URL=${{ secrets.REDASH_BASE_URL }}" >> .env
+          echo "REDASH_API_KEY=${{ secrets.REDASH_API_KEY }}" >> .env
+          echo "SLACK_TOKEN=${{ secrets.SLACK_TOKEN }}" >> .env
+          echo "SLACK_CHANNEL=${{ secrets.SLACK_CHANNEL }}" >> .env
+          echo "REGION=${{ matrix.region }}" >> .env
+          echo "QUERY_ID=${{ matrix.query_id }}" >> .env
+          echo "REPORT_ID=${{ matrix.report_id }}" >> .env
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+
+      - name: Run month-end expanding clustering
+        env:
+          MONTH: ${{ inputs.month }}
+        run: python -m weekly.weekly_expanding_window --month-end --month "$MONTH"
