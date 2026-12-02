@@ -1,3 +1,4 @@
+import argparse
 import os
 from pathlib import Path
 from datetime import datetime, timedelta
@@ -114,30 +115,42 @@ def run_weekly_clustering(reference_monday: datetime, custom_end_date: datetime 
     return df_summary
 
 
+def month_end_range(month: str = "", today: datetime = None):
+    """First and last day of the month to report in a month-end run.
+
+    `month` ("YYYY-MM") picks one explicitly; blank means the month before the
+    SGT date the job runs on. That is decided by the --month-end flag, never by
+    whether today happens to be the 1st, so a start that GitHub delays past
+    midnight SGT still reports the full month instead of a partial one.
+    """
+    if month:
+        first = datetime.strptime(month, "%Y-%m")
+    else:
+        first = ((today or sgt_today()).replace(day=1) - timedelta(days=1)).replace(day=1)
+    next_first = (first + timedelta(days=32)).replace(day=1)
+    return first, next_first - timedelta(days=1)
+
+
 def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--month-end", action="store_true",
+                        help="report a full month instead of the month to date")
+    parser.add_argument("--month", default="",
+                        help="with --month-end: the month to report, YYYY-MM (default: previous month)")
+    args = parser.parse_args()
     load_dotenv()
+
+    if args.month_end:
+        first_day, last_day = month_end_range(args.month.strip())
+        print(f"Running full-month clustering for {first_day:%Y-%m-%d} to {last_day:%Y-%m-%d}")
+        run_weekly_clustering(first_day, custom_end_date=last_day)
+        return
 
     # Anchor to the SGT calendar, not the runner's UTC clock: the weekly cron fires
     # Sunday evening UTC, which is already Monday morning SGT. See utils.report_dates.
-    today = sgt_today()
     this_monday = sgt_reference_monday()  # Monday of the current SGT week
-
-    # If today is the 1st of a month, run summary for the full previous month
-    if today.day == 1:
-        last_day_prev_month = today - timedelta(days=1)
-        reference_monday = last_day_prev_month.replace(day=1)
-        print(f"Running full-month clustering for {reference_monday.strftime('%Y-%m-%d')} to {last_day_prev_month.strftime('%Y-%m-%d')}")
-        run_weekly_clustering(reference_monday, custom_end_date=last_day_prev_month)
-    else:
-        print(f"Running weekly clustering for {this_monday.strftime('%Y-%m-%d')}")
-        run_weekly_clustering(this_monday)
-
-    print("🟨 Today:", today)
-    print("🟨 Is 1st of month?", today.day == 1)
-    if today.day == 1:
-        print("🟨 Running monthly clustering...")
-        print("🟨 Reference start date:", reference_monday)
-        print("🟨 End date:", last_day_prev_month)
+    print(f"Running weekly clustering for {this_monday.strftime('%Y-%m-%d')}")
+    run_weekly_clustering(this_monday)
 
 
 if __name__ == "__main__":
